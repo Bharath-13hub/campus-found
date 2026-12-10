@@ -102,7 +102,10 @@ router.post('/register', async (req, res) => {
 
   const token = signSessionToken({
     uid: user.uid,
+    email: user.email,
+    displayName: user.displayName,
     role: user.role,
+    isDemo: dataStore.mode === 'demo',
     exp: Date.now() + 7 * 24 * 3600 * 1000
   });
 
@@ -169,7 +172,10 @@ router.post('/login', async (req, res) => {
 
   const token = signSessionToken({
     uid: user.uid,
+    email: user.email,
+    displayName: user.displayName,
     role: user.role,
+    isDemo: dataStore.mode === 'demo',
     exp: Date.now() + 7 * 24 * 3600 * 1000
   });
 

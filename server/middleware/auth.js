@@ -5,9 +5,10 @@ import { dataStore } from '../services/dataStore.js';
 
 const SESSION_HMAC_SECRET =
   env.sessionSecret ||
-  (env.databaseUrl
-    ? crypto.createHash('sha256').update(env.databaseUrl).digest('hex')
-    : crypto.randomBytes(32).toString('hex'));
+  crypto
+    .createHash('sha256')
+    .update(env.databaseUrl || process.env.VERCEL_PROJECT_ID || 'campusfound-demo-session-key')
+    .digest('hex');
 
 export function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -80,7 +81,20 @@ export async function authenticateOptional(req, _res, next) {
   if (dataStore.mode === 'postgres' || (env.demoModeFlag && !isFirebaseAdminReady)) {
     const payload = verifySessionToken(token);
     if (payload) {
-      const user = await dataStore.getUserById(payload.uid);
+      let user = await dataStore.getUserById(payload.uid);
+      // In serverless Demo Mode, a newly registered demo user on another instance
+      // can be safely restored from the HMAC-verified session token.
+      if (!user && dataStore.mode === 'demo' && payload.isDemo && payload.uid && payload.email) {
+        user = await dataStore.upsertUser({
+          uid: payload.uid,
+          email: payload.email,
+          displayName: payload.displayName || 'Campus Student',
+          role: payload.role === 'admin' ? 'admin' : 'student',
+          notifyInApp: true,
+          notifyEmail: false,
+          isDemo: true
+        });
+      }
       if (user) {
         req.user = {
           uid: user.uid,

@@ -1,4 +1,4 @@
-import { state } from './state.js';
+import { state, notifyStateChange } from './state.js';
 import { getFreshFirebaseToken } from './firebaseClient.js';
 
 async function request(path, options = {}) {
@@ -29,6 +29,12 @@ async function request(path, options = {}) {
     : { message: await response.text().catch(() => '') };
 
   if (!response.ok) {
+    if (response.status === 401 && state.token && !path.startsWith('/api/auth/login') && !path.startsWith('/api/auth/register')) {
+      state.user = null;
+      state.token = '';
+      localStorage.removeItem('campusfound_session_token');
+      notifyStateChange();
+    }
     const err = new Error(data.error || data.message || `Request failed (${response.status})`);
     err.status = response.status;
     err.data = data;
