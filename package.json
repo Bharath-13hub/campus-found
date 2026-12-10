@@ -1,0 +1,32 @@
+{
+  "name": "campusfound-lost-and-found",
+  "version": "1.0.0",
+  "description": "Polished, responsive, AI-powered lost-and-found web application for college students using HTML5, CSS3, JavaScript, Node.js, Firebase, and Gemini API.",
+  "main": "server/index.js",
+  "type": "module",
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js",
+    "check": "node --check server/index.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "express-rate-limit": "^7.4.0",
+    "firebase-admin": "^12.5.0",
+    "helmet": "^7.1.0",
+    "multer": "^1.4.5-lts.1"
+  },
+  "keywords": [
+    "lost-and-found",
+    "campus",
+    "firebase",
+    "gemini-ai",
+    "nodejs"
+  ],
+  "license": "MIT"
+}

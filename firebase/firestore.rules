@@ -1,0 +1,179 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // -------------------------------------------------------------------------
+    // Helper Functions
+    // -------------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.role == 'admin' ||
+        (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
+        )
+      );
+    }
+
+    function validReportStatus(status) {
+      return status in [
+        'reported',
+        'possible_match',
+        'claim_submitted',
+        'verification_pending',
+        'ready_for_return',
+        'recovered',
+        'archived'
+      ];
+    }
+
+    // -------------------------------------------------------------------------
+    // Users collection
+    // Students can read/update only their own profile (cannot self-promote role).
+    // -------------------------------------------------------------------------
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+      allow create: if isOwner(userId)
+        && request.resource.data.role == 'student'
+        && request.resource.data.uid == request.auth.uid;
+      allow update: if (
+        isOwner(userId)
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.uid == resource.data.uid
+      ) || isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // Reports collection (Public/Campus visible fields ONLY)
+    // Sensitive verification prompts and finder notes live in /reportPrivate.
+    // -------------------------------------------------------------------------
+    match /reports/{reportId} {
+      allow read: if true;
+
+      allow create: if isSignedIn()
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.type in ['lost', 'found']
+        && request.resource.data.status == 'reported'
+        && request.resource.data.title is string
+        && request.resource.data.title.size() >= 3
+        && request.resource.data.title.size() <= 120;
+
+      allow update: if isAdmin() || (
+        isOwner(resource.data.ownerId)
+        && request.resource.data.ownerId == resource.data.ownerId
+        && validReportStatus(request.resource.data.status)
+        // Students cannot directly jump to 'recovered' without verification unless admin
+        && (request.resource.data.status == resource.data.status || request.resource.data.status in ['reported', 'archived'])
+      );
+
+      allow delete: if isAdmin() || isOwner(resource.data.ownerId);
+    }
+
+    // -------------------------------------------------------------------------
+    // Report Private Details (Owner & Admin only)
+    // Stores private verification hints/questions and confidential contact notes.
+    // -------------------------------------------------------------------------
+    match /reportPrivate/{reportId} {
+      allow read: if isAdmin() || (
+        isSignedIn() &&
+        exists(/databases/$(database)/documents/reports/$(reportId)) &&
+        get(/databases/$(database)/documents/reports/$(reportId)).data.ownerId == request.auth.uid
+      );
+      allow create, update: if isAdmin() || (
+        isSignedIn() &&
+        request.resource.data.ownerId == request.auth.uid
+      );
+      allow delete: if isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // Images Metadata collection
+    // -------------------------------------------------------------------------
+    match /images/{imageId} {
+      allow read: if true;
+      allow create: if isSignedIn() && request.resource.data.uploadedBy == request.auth.uid;
+      allow delete: if isAdmin() || isOwner(resource.data.uploadedBy);
+    }
+
+    // -------------------------------------------------------------------------
+    // Match Suggestions collection
+    // Visible to the involved report owners and admins.
+    // -------------------------------------------------------------------------
+    match /matchSuggestions/{matchId} {
+      allow read: if isAdmin() || (
+        isSignedIn() && (
+          request.auth.uid in resource.data.participantIds
+        )
+      );
+      // Created/updated via trusted Node.js backend (Admin SDK)
+      allow write: if isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // Private Claims collection
+    // Strictly private: visible only to the claimant, report owner (limited), or admin.
+    // -------------------------------------------------------------------------
+    match /claims/{claimId} {
+      allow read: if isAdmin()
+        || isOwner(resource.data.claimantId)
+        || (isSignedIn() && resource.data.reportOwnerId == request.auth.uid);
+
+      allow create: if isSignedIn()
+        && request.resource.data.claimantId == request.auth.uid
+        && request.resource.data.status == 'claim_submitted';
+
+      allow update: if isAdmin() || (
+        isOwner(resource.data.claimantId)
+        && resource.data.status == 'claim_submitted'
+        && request.resource.data.status == resource.data.status
+      );
+
+      allow delete: if isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // Notifications collection (Recipient & Admin only)
+    // -------------------------------------------------------------------------
+    match /notifications/{notificationId} {
+      allow read: if isAdmin() || isOwner(resource.data.userId);
+      allow update: if isOwner(resource.data.userId)
+        && request.resource.data.userId == resource.data.userId;
+      allow create, delete: if isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // Recoveries collection
+    // -------------------------------------------------------------------------
+    match /recoveries/{recoveryId} {
+      allow read: if isAdmin() || (
+        isSignedIn() && request.auth.uid in resource.data.participantIds
+      );
+      allow write: if isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // Audit Events collection (Admin read-only from client; server writes)
+    // -------------------------------------------------------------------------
+    match /auditEvents/{eventId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Campus Locations configuration
+    // -------------------------------------------------------------------------
+    match /campusLocations/{locId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+  }
+}
