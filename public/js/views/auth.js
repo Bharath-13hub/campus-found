@@ -6,6 +6,7 @@ import { showToast } from '../components/toast.js';
 export function renderAuthView(container, mode = 'login') {
   const isRegister = mode === 'register';
   const isFirebase = Boolean(state.config?.firebaseAuthEnabled);
+  const isPostgres = Boolean(state.config?.postgresConnected);
   const isDemo = Boolean(state.config?.demoMode);
 
   container.innerHTML = `
@@ -17,6 +18,8 @@ export function renderAuthView(container, mode = 'login') {
             ${
               isFirebase
                 ? 'Authenticated securely with Firebase Authentication.'
+                : isPostgres
+                ? 'Accounts and reports are stored persistently in Supabase PostgreSQL.'
                 : 'Running in Demo Mode — create a demo student account or sign in with a sample persona below.'
             }
           </p>
@@ -59,11 +62,11 @@ export function renderAuthView(container, mode = 'login') {
           </div>
 
           ${
-            isFirebase || isRegister
+            isFirebase || isPostgres || isRegister
               ? `
               <div class="form-group">
                 <label class="form-label" for="auth-password">Password</label>
-                <input class="form-control" id="auth-password" type="password" ${isFirebase ? 'required minlength="6"' : ''} placeholder="At least 6 characters" />
+                <input class="form-control" id="auth-password" type="password" ${isFirebase || isPostgres ? 'required minlength="6"' : ''} placeholder="At least 6 characters" />
               </div>
             `
               : ''
@@ -144,10 +147,10 @@ export function renderAuthView(container, mode = 'login') {
         const displayName = document.getElementById('auth-name').value.trim();
         const department = document.getElementById('auth-dept').value.trim();
         const studentYear = document.getElementById('auth-year').value;
-        const res = await api.register({ displayName, email, department, studentYear });
+        const res = await api.register({ displayName, email, password, department, studentYear });
         setSession({ user: res.user, token: res.token });
       } else {
-        const res = await api.login({ email });
+        const res = await api.login({ email, password });
         setSession({ user: res.user, token: res.token });
       }
 

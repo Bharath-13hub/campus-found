@@ -12,7 +12,8 @@ router.get('/public', async (_req, res) => {
   res.json({
     appName: 'CampusFound',
     mode: dataStore.mode,
-    demoMode: dataStore.mode === 'demo',
+    demoMode: env.demoModeFlag && !isFirebaseAdminReady,
+    postgresConnected: dataStore.mode === 'postgres',
     firebaseAuthEnabled: isFirebaseAdminReady && isFirebaseWebConfigured,
     firebaseConfig: isFirebaseWebConfigured ? env.firebaseWebConfig : null,
     geminiConfigured: isGeminiConfigured,

@@ -3,21 +3,44 @@ import { firebaseAuth, isFirebaseAdminReady } from '../config/firebaseAdmin.js';
 import { env } from '../config/env.js';
 import { dataStore } from '../services/dataStore.js';
 
-// Ephemeral HMAC secret for demo-mode session tokens (not used in Firebase production mode)
-const DEMO_TOKEN_SECRET = crypto.randomBytes(32).toString('hex');
+const SESSION_HMAC_SECRET =
+  env.sessionSecret ||
+  (env.databaseUrl
+    ? crypto.createHash('sha256').update(env.databaseUrl).digest('hex')
+    : crypto.randomBytes(32).toString('hex'));
 
-export function signDemoToken(payload) {
-  const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
-  const sig = crypto.createHmac('sha256', DEMO_TOKEN_SECRET).update(encoded).digest('base64url');
-  return `demo.${encoded}.${sig}`;
+export function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(String(password), salt, 64).toString('hex');
+  return `${salt}:${derived}`;
 }
 
-export function verifyDemoToken(token) {
-  if (!token || typeof token !== 'string' || !token.startsWith('demo.')) return null;
+export function verifyPassword(password, storedHash) {
+  if (!storedHash || !storedHash.includes(':')) return false;
+  const [salt, keyHex] = storedHash.split(':');
+  try {
+    const derived = crypto.scryptSync(String(password), salt, 64);
+    const keyBuf = Buffer.from(keyHex, 'hex');
+    if (derived.length !== keyBuf.length) return false;
+    return crypto.timingSafeEqual(derived, keyBuf);
+  } catch {
+    return false;
+  }
+}
+
+export function signSessionToken(payload) {
+  const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_HMAC_SECRET).update(encoded).digest('base64url');
+  return `cf.${encoded}.${sig}`;
+}
+
+export function verifySessionToken(token) {
+  if (!token || typeof token !== 'string') return null;
+  if (!token.startsWith('cf.') && !token.startsWith('demo.')) return null;
   const parts = token.split('.');
   if (parts.length !== 3) return null;
   const [, encoded, sig] = parts;
-  const expected = crypto.createHmac('sha256', DEMO_TOKEN_SECRET).update(encoded).digest('base64url');
+  const expected = crypto.createHmac('sha256', SESSION_HMAC_SECRET).update(encoded).digest('base64url');
   try {
     if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
     const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
@@ -34,8 +57,8 @@ export async function authenticateOptional(req, _res, next) {
   const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
   if (!token) return next();
 
-  // Production path: verify Firebase ID Token via Firebase Admin SDK
-  if (isFirebaseAdminReady && !token.startsWith('demo.')) {
+  // Firebase production path: verify Firebase ID Token via Firebase Admin SDK
+  if (isFirebaseAdminReady && !token.startsWith('cf.') && !token.startsWith('demo.')) {
     try {
       const decoded = await firebaseAuth.verifyIdToken(token);
       const profile = await dataStore.getUserById(decoded.uid);
@@ -53,9 +76,9 @@ export async function authenticateOptional(req, _res, next) {
     }
   }
 
-  // Demo mode path (isolated sample environment when Firebase Admin is not configured)
-  if (env.demoModeFlag && !isFirebaseAdminReady) {
-    const payload = verifyDemoToken(token);
+  // PostgreSQL (Supabase) or Demo mode signed session token
+  if (dataStore.mode === 'postgres' || (env.demoModeFlag && !isFirebaseAdminReady)) {
+    const payload = verifySessionToken(token);
     if (payload) {
       const user = await dataStore.getUserById(payload.uid);
       if (user) {
@@ -64,7 +87,7 @@ export async function authenticateOptional(req, _res, next) {
           email: user.email,
           displayName: user.displayName,
           role: user.role,
-          isDemo: true
+          isDemo: Boolean(user.isDemo)
         };
       }
     }

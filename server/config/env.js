@@ -16,7 +16,9 @@ function isRealValue(val) {
     'your_gemini_api_key_here',
     'your-firebase-project-id',
     'your_firebase_web_api_key',
-    'YOUR_PRIVATE_KEY_HERE'
+    'YOUR_PRIVATE_KEY_HERE',
+    '[YOUR-DATABASE-PASSWORD]',
+    '[YOUR-PROJECT-REF]'
   ];
   return !placeholders.some((p) => trimmed.includes(p));
 }
@@ -32,6 +34,10 @@ export const env = {
   nodeEnv: process.env.NODE_ENV || 'development',
   appOrigin: process.env.APP_ORIGIN || 'http://localhost:3000',
   demoModeFlag: (process.env.DEMO_MODE || 'true').toLowerCase() === 'true',
+
+  // Supabase / PostgreSQL (server-side only)
+  databaseUrl: isRealValue(process.env.DATABASE_URL) ? process.env.DATABASE_URL.trim() : '',
+  sessionSecret: (process.env.SESSION_SECRET || '').trim(),
 
   // Gemini API (server-side only)
   geminiApiKey: isRealValue(process.env.GEMINI_API_KEY) ? process.env.GEMINI_API_KEY.trim() : '',

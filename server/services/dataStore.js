@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { env } from '../config/env.js';
 import { firestoreDb, isFirebaseAdminReady } from '../config/firebaseAdmin.js';
+import { getPgPool, initPostgresDb, isPostgresReady } from '../config/postgresDb.js';
 import { DEFAULT_CAMPUS_LOCATIONS } from '../config/campusLocations.js';
 
 function newId(prefix = 'id') {
@@ -347,13 +348,142 @@ function createInitialDemoState() {
   };
 }
 
+function toIso(val) {
+  if (!val) return '';
+  if (val instanceof Date) return val.toISOString();
+  return String(val);
+}
+
+function mapPgUser(row) {
+  if (!row) return null;
+  return {
+    uid: row.uid,
+    email: row.email,
+    passwordHash: row.password_hash || '',
+    displayName: row.display_name,
+    department: row.department || '',
+    studentYear: row.student_year || '',
+    role: row.role,
+    notifyInApp: Boolean(row.notify_in_app),
+    notifyEmail: Boolean(row.notify_email),
+    isDemo: Boolean(row.is_demo),
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at)
+  };
+}
+
+function mapPgReport(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    type: row.type,
+    ownerId: row.owner_id,
+    ownerName: row.owner_name,
+    title: row.title,
+    category: row.category,
+    description: row.description,
+    incidentDate: row.incident_date,
+    locationId: row.location_id || '',
+    locationText: row.location_text,
+    locationDetail: row.location_detail || '',
+    color: row.color || '',
+    brand: row.brand || '',
+    distinctiveFeatures: row.distinctive_features || '',
+    imageUrl: row.image_url || '',
+    status: row.status,
+    aiSuggestedAttributes: row.ai_suggested_attributes || null,
+    isDemo: Boolean(row.is_demo),
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at)
+  };
+}
+
+function mapPgMatch(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    lostReportId: row.lost_report_id,
+    foundReportId: row.found_report_id,
+    participantIds: row.participant_ids || [],
+    score: row.score,
+    confidenceLabel: row.confidence_label,
+    explanation: row.explanation,
+    factors: row.factors || [],
+    dateWithinWindow: row.date_within_window !== false,
+    disclaimer: row.disclaimer || 'AI Match Suggestion — requires human verification before approving a claim.',
+    status: row.status,
+    isDemo: Boolean(row.is_demo),
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at)
+  };
+}
+
+function mapPgClaim(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    reportId: row.report_id,
+    reportOwnerId: row.report_owner_id,
+    matchedLostReportId: row.matched_lost_report_id || null,
+    claimantId: row.claimant_id,
+    claimantName: row.claimant_name,
+    ownershipProof: row.ownership_proof,
+    distinctiveDetail: row.distinctive_detail || '',
+    preferredContact: row.preferred_contact,
+    status: row.status,
+    reviewerNote: row.reviewer_note || '',
+    reviewedBy: row.reviewed_by || null,
+    isDemo: Boolean(row.is_demo),
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at)
+  };
+}
+
+function mapPgRecovery(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    reportId: row.report_id,
+    claimId: row.claim_id || null,
+    participantIds: row.participant_ids || [],
+    currentState: row.current_state,
+    handoffLocation: row.handoff_location || '',
+    history: row.history || [],
+    isDemo: Boolean(row.is_demo),
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at)
+  };
+}
+
+function mapPgNotification(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    userId: row.user_id,
+    type: row.type,
+    title: row.title,
+    message: row.message,
+    relatedReportId: row.related_report_id || null,
+    read: Boolean(row.read),
+    isDemo: Boolean(row.is_demo),
+    createdAt: toIso(row.created_at)
+  };
+}
+
 class DataStore {
   constructor() {
     this.demo = createInitialDemoState();
   }
 
+  async initialize() {
+    if (!isFirebaseAdminReady && env.databaseUrl) {
+      await initPostgresDb(() => createInitialDemoState());
+    }
+  }
+
   get mode() {
     if (isFirebaseAdminReady) return 'firebase';
+    if (isPostgresReady()) return 'postgres';
     if (env.demoModeFlag) return 'demo';
     return 'unconfigured';
   }
@@ -363,6 +493,10 @@ class DataStore {
     if (this.mode === 'firebase') {
       const snap = await firestoreDb.collection('users').doc(uid).get();
       return snap.exists ? { uid: snap.id, ...snap.data() } : null;
+    }
+    if (this.mode === 'postgres') {
+      const { rows } = await getPgPool().query('SELECT * FROM users WHERE uid = $1 LIMIT 1', [uid]);
+      return mapPgUser(rows[0]);
     }
     return this.demo.users.find((u) => u.uid === uid) || null;
   }
@@ -374,6 +508,10 @@ class DataStore {
       if (q.empty) return null;
       const doc = q.docs[0];
       return { uid: doc.id, ...doc.data() };
+    }
+    if (this.mode === 'postgres') {
+      const { rows } = await getPgPool().query('SELECT * FROM users WHERE LOWER(email) = $1 LIMIT 1', [norm]);
+      return mapPgUser(rows[0]);
     }
     return this.demo.users.find((u) => u.email.toLowerCase() === norm) || null;
   }
@@ -388,6 +526,38 @@ class DataStore {
     if (this.mode === 'firebase') {
       await firestoreDb.collection('users').doc(record.uid).set(record, { merge: true });
       return record;
+    }
+    if (this.mode === 'postgres') {
+      const { rows } = await getPgPool().query(
+        `INSERT INTO users (uid, email, password_hash, display_name, department, student_year, role, notify_in_app, notify_email, is_demo, created_at, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+         ON CONFLICT (uid) DO UPDATE SET
+           email = EXCLUDED.email,
+           password_hash = CASE WHEN EXCLUDED.password_hash <> '' THEN EXCLUDED.password_hash ELSE users.password_hash END,
+           display_name = EXCLUDED.display_name,
+           department = EXCLUDED.department,
+           student_year = EXCLUDED.student_year,
+           role = EXCLUDED.role,
+           notify_in_app = EXCLUDED.notify_in_app,
+           notify_email = EXCLUDED.notify_email,
+           updated_at = EXCLUDED.updated_at
+         RETURNING *`,
+        [
+          record.uid,
+          record.email,
+          record.passwordHash || '',
+          record.displayName,
+          record.department || '',
+          record.studentYear || '',
+          record.role || 'student',
+          record.notifyInApp !== false,
+          Boolean(record.notifyEmail),
+          Boolean(record.isDemo),
+          record.createdAt,
+          record.updatedAt
+        ]
+      );
+      return mapPgUser(rows[0]);
     }
     const idx = this.demo.users.findIndex((u) => u.uid === record.uid);
     if (idx >= 0) {
@@ -407,6 +577,12 @@ class DataStore {
       }
       return DEFAULT_CAMPUS_LOCATIONS;
     }
+    if (this.mode === 'postgres') {
+      const { rows } = await getPgPool().query('SELECT * FROM campus_locations ORDER BY name ASC');
+      return rows.length
+        ? rows.map((r) => ({ id: r.id, name: r.name, zone: r.zone, aliases: r.aliases || [], nearby: r.nearby || [] }))
+        : DEFAULT_CAMPUS_LOCATIONS;
+    }
     return this.demo.campusLocations;
   }
 
@@ -422,6 +598,15 @@ class DataStore {
       await firestoreDb.collection('campusLocations').doc(record.id).set(record, { merge: true });
       return record;
     }
+    if (this.mode === 'postgres') {
+      await getPgPool().query(
+        `INSERT INTO campus_locations (id, name, zone, aliases, nearby)
+         VALUES ($1,$2,$3,$4::jsonb,$5::jsonb)
+         ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, zone = EXCLUDED.zone, aliases = EXCLUDED.aliases, nearby = EXCLUDED.nearby`,
+        [record.id, record.name, record.zone, JSON.stringify(record.aliases), JSON.stringify(record.nearby)]
+      );
+      return record;
+    }
     const idx = this.demo.campusLocations.findIndex((l) => l.id === record.id);
     if (idx >= 0) this.demo.campusLocations[idx] = record;
     else this.demo.campusLocations.push(record);
@@ -434,6 +619,12 @@ class DataStore {
     if (this.mode === 'firebase') {
       const snap = await firestoreDb.collection('reports').orderBy('createdAt', 'desc').get();
       items = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    } else if (this.mode === 'postgres') {
+      const sql = includeArchived
+        ? 'SELECT * FROM reports ORDER BY created_at DESC'
+        : "SELECT * FROM reports WHERE status <> 'archived' ORDER BY created_at DESC";
+      const { rows } = await getPgPool().query(sql);
+      return rows.map(mapPgReport);
     } else {
       items = [...this.demo.reports].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     }
@@ -448,6 +639,10 @@ class DataStore {
       const snap = await firestoreDb.collection('reports').doc(reportId).get();
       return snap.exists ? { id: snap.id, ...snap.data() } : null;
     }
+    if (this.mode === 'postgres') {
+      const { rows } = await getPgPool().query('SELECT * FROM reports WHERE id = $1 LIMIT 1', [reportId]);
+      return mapPgReport(rows[0]);
+    }
     return this.demo.reports.find((r) => r.id === reportId) || null;
   }
 
@@ -455,6 +650,18 @@ class DataStore {
     if (this.mode === 'firebase') {
       const snap = await firestoreDb.collection('reportPrivate').doc(reportId).get();
       return snap.exists ? snap.data() : null;
+    }
+    if (this.mode === 'postgres') {
+      const { rows } = await getPgPool().query('SELECT * FROM report_private WHERE report_id = $1 LIMIT 1', [reportId]);
+      if (!rows[0]) return null;
+      return {
+        reportId: rows[0].report_id,
+        ownerId: rows[0].owner_id,
+        verificationPrompt: rows[0].verification_prompt || '',
+        privateIdentifier: rows[0].private_identifier || '',
+        handoffPreference: rows[0].handoff_preference || '',
+        updatedAt: toIso(rows[0].updated_at)
+      };
     }
     return this.demo.reportPrivate[reportId] || null;
   }
@@ -483,6 +690,46 @@ class DataStore {
     if (this.mode === 'firebase') {
       await firestoreDb.collection('reports').doc(id).set(record);
       await firestoreDb.collection('reportPrivate').doc(id).set(privRecord);
+    } else if (this.mode === 'postgres') {
+      const pool = getPgPool();
+      await pool.query(
+        `INSERT INTO reports (id, type, owner_id, owner_name, title, category, description, incident_date, location_id, location_text, location_detail, color, brand, distinctive_features, image_url, status, ai_suggested_attributes, is_demo, created_at, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::jsonb,$18,$19,$20)`,
+        [
+          record.id,
+          record.type,
+          record.ownerId,
+          record.ownerName,
+          record.title,
+          record.category,
+          record.description,
+          record.incidentDate,
+          record.locationId || '',
+          record.locationText,
+          record.locationDetail || '',
+          record.color || '',
+          record.brand || '',
+          record.distinctiveFeatures || '',
+          record.imageUrl || '',
+          record.status,
+          record.aiSuggestedAttributes ? JSON.stringify(record.aiSuggestedAttributes) : null,
+          false,
+          record.createdAt,
+          record.updatedAt
+        ]
+      );
+      await pool.query(
+        `INSERT INTO report_private (report_id, owner_id, verification_prompt, private_identifier, handoff_preference, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6)`,
+        [
+          privRecord.reportId,
+          privRecord.ownerId,
+          privRecord.verificationPrompt,
+          privRecord.privateIdentifier,
+          privRecord.handoffPreference,
+          privRecord.updatedAt
+        ]
+      );
     } else {
       this.demo.reports.unshift(record);
       this.demo.reportPrivate[id] = privRecord;
@@ -500,6 +747,59 @@ class DataStore {
           .collection('reportPrivate')
           .doc(reportId)
           .set({ ...privateUpdates, updatedAt }, { merge: true });
+      }
+      return this.getReportById(reportId);
+    }
+
+    if (this.mode === 'postgres') {
+      const existing = await this.getReportById(reportId);
+      if (!existing) return null;
+      const merged = { ...existing, ...updates, updatedAt };
+      const pool = getPgPool();
+      await pool.query(
+        `UPDATE reports SET
+          type=$2, title=$3, category=$4, description=$5, incident_date=$6,
+          location_id=$7, location_text=$8, location_detail=$9, color=$10, brand=$11,
+          distinctive_features=$12, image_url=$13, status=$14, ai_suggested_attributes=$15::jsonb, updated_at=$16
+         WHERE id=$1`,
+        [
+          reportId,
+          merged.type,
+          merged.title,
+          merged.category,
+          merged.description,
+          merged.incidentDate,
+          merged.locationId || '',
+          merged.locationText,
+          merged.locationDetail || '',
+          merged.color || '',
+          merged.brand || '',
+          merged.distinctiveFeatures || '',
+          merged.imageUrl || '',
+          merged.status,
+          merged.aiSuggestedAttributes ? JSON.stringify(merged.aiSuggestedAttributes) : null,
+          updatedAt
+        ]
+      );
+      if (privateUpdates && Object.keys(privateUpdates).length > 0) {
+        const curPriv = (await this.getReportPrivate(reportId)) || {};
+        await pool.query(
+          `INSERT INTO report_private (report_id, owner_id, verification_prompt, private_identifier, handoff_preference, updated_at)
+           VALUES ($1,$2,$3,$4,$5,$6)
+           ON CONFLICT (report_id) DO UPDATE SET
+             verification_prompt = EXCLUDED.verification_prompt,
+             private_identifier = EXCLUDED.private_identifier,
+             handoff_preference = EXCLUDED.handoff_preference,
+             updated_at = EXCLUDED.updated_at`,
+          [
+            reportId,
+            existing.ownerId,
+            privateUpdates.verificationPrompt ?? curPriv.verificationPrompt ?? '',
+            privateUpdates.privateIdentifier ?? curPriv.privateIdentifier ?? '',
+            privateUpdates.handoffPreference ?? curPriv.handoffPreference ?? '',
+            updatedAt
+          ]
+        );
       }
       return this.getReportById(reportId);
     }
@@ -523,6 +823,10 @@ class DataStore {
       await firestoreDb.collection('reportPrivate').doc(reportId).delete();
       return true;
     }
+    if (this.mode === 'postgres') {
+      const res = await getPgPool().query('DELETE FROM reports WHERE id = $1', [reportId]);
+      return res.rowCount > 0;
+    }
     const before = this.demo.reports.length;
     this.demo.reports = this.demo.reports.filter((r) => r.id !== reportId);
     delete this.demo.reportPrivate[reportId];
@@ -540,6 +844,14 @@ class DataStore {
       await firestoreDb.collection('images').doc(id).set(record);
       return record;
     }
+    if (this.mode === 'postgres') {
+      await getPgPool().query(
+        `INSERT INTO images (id, uploaded_by, storage_path, mime_type, size_bytes, url, created_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+        [record.id, record.uploadedBy, record.storagePath, record.mimeType, record.sizeBytes, record.url, record.createdAt]
+      );
+      return record;
+    }
     this.demo.images.push(record);
     return record;
   }
@@ -550,6 +862,13 @@ class DataStore {
       const q1 = await firestoreDb.collection('matchSuggestions').where('lostReportId', '==', reportId).get();
       const q2 = await firestoreDb.collection('matchSuggestions').where('foundReportId', '==', reportId).get();
       return [...q1.docs, ...q2.docs].map((d) => ({ id: d.id, ...d.data() }));
+    }
+    if (this.mode === 'postgres') {
+      const { rows } = await getPgPool().query(
+        'SELECT * FROM match_suggestions WHERE lost_report_id = $1 OR found_report_id = $1 ORDER BY score DESC',
+        [reportId]
+      );
+      return rows.map(mapPgMatch);
     }
     return this.demo.matchSuggestions
       .filter((m) => m.lostReportId === reportId || m.foundReportId === reportId)
@@ -564,6 +883,13 @@ class DataStore {
         .get();
       return q.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => b.score - a.score);
     }
+    if (this.mode === 'postgres') {
+      const { rows } = await getPgPool().query(
+        'SELECT * FROM match_suggestions WHERE participant_ids @> $1::jsonb ORDER BY score DESC',
+        [JSON.stringify([uid])]
+      );
+      return rows.map(mapPgMatch);
+    }
     return this.demo.matchSuggestions
       .filter((m) => (m.participantIds || []).includes(uid))
       .sort((a, b) => b.score - a.score);
@@ -573,6 +899,10 @@ class DataStore {
     if (this.mode === 'firebase') {
       const q = await firestoreDb.collection('matchSuggestions').get();
       return q.docs.map((d) => ({ id: d.id, ...d.data() }));
+    }
+    if (this.mode === 'postgres') {
+      const { rows } = await getPgPool().query('SELECT * FROM match_suggestions ORDER BY score DESC');
+      return rows.map(mapPgMatch);
     }
     return [...this.demo.matchSuggestions];
   }
@@ -588,6 +918,40 @@ class DataStore {
     if (this.mode === 'firebase') {
       await firestoreDb.collection('matchSuggestions').doc(record.id).set(record, { merge: true });
       return record;
+    }
+    if (this.mode === 'postgres') {
+      const { rows } = await getPgPool().query(
+        `INSERT INTO match_suggestions (id, lost_report_id, found_report_id, participant_ids, score, confidence_label, explanation, factors, date_within_window, disclaimer, status, is_demo, created_at, updated_at)
+         VALUES ($1,$2,$3,$4::jsonb,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,$13,$14)
+         ON CONFLICT (id) DO UPDATE SET
+           participant_ids = EXCLUDED.participant_ids,
+           score = EXCLUDED.score,
+           confidence_label = EXCLUDED.confidence_label,
+           explanation = EXCLUDED.explanation,
+           factors = EXCLUDED.factors,
+           date_within_window = EXCLUDED.date_within_window,
+           disclaimer = EXCLUDED.disclaimer,
+           status = EXCLUDED.status,
+           updated_at = EXCLUDED.updated_at
+         RETURNING *`,
+        [
+          record.id,
+          record.lostReportId,
+          record.foundReportId,
+          JSON.stringify(record.participantIds || []),
+          record.score,
+          record.confidenceLabel,
+          record.explanation,
+          JSON.stringify(record.factors || []),
+          record.dateWithinWindow !== false,
+          record.disclaimer || '',
+          record.status || 'suggested',
+          false,
+          record.createdAt,
+          record.updatedAt
+        ]
+      );
+      return mapPgMatch(rows[0]);
     }
     const idx = this.demo.matchSuggestions.findIndex(
       (m) => m.lostReportId === match.lostReportId && m.foundReportId === match.foundReportId
@@ -606,6 +970,10 @@ class DataStore {
       const snap = await firestoreDb.collection('claims').orderBy('createdAt', 'desc').get();
       return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
     }
+    if (this.mode === 'postgres') {
+      const { rows } = await getPgPool().query('SELECT * FROM claims ORDER BY created_at DESC');
+      return rows.map(mapPgClaim);
+    }
     return [...this.demo.claims].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
@@ -613,6 +981,10 @@ class DataStore {
     if (this.mode === 'firebase') {
       const snap = await firestoreDb.collection('claims').doc(claimId).get();
       return snap.exists ? { id: snap.id, ...snap.data() } : null;
+    }
+    if (this.mode === 'postgres') {
+      const { rows } = await getPgPool().query('SELECT * FROM claims WHERE id = $1 LIMIT 1', [claimId]);
+      return mapPgClaim(rows[0]);
     }
     return this.demo.claims.find((c) => c.id === claimId) || null;
   }
@@ -634,6 +1006,31 @@ class DataStore {
       await firestoreDb.collection('claims').doc(id).set(record);
       return record;
     }
+    if (this.mode === 'postgres') {
+      const { rows } = await getPgPool().query(
+        `INSERT INTO claims (id, report_id, report_owner_id, matched_lost_report_id, claimant_id, claimant_name, ownership_proof, distinctive_detail, preferred_contact, status, reviewer_note, reviewed_by, is_demo, created_at, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+         RETURNING *`,
+        [
+          record.id,
+          record.reportId,
+          record.reportOwnerId,
+          record.matchedLostReportId || null,
+          record.claimantId,
+          record.claimantName,
+          record.ownershipProof,
+          record.distinctiveDetail || '',
+          record.preferredContact,
+          record.status,
+          record.reviewerNote,
+          record.reviewedBy,
+          false,
+          record.createdAt,
+          record.updatedAt
+        ]
+      );
+      return mapPgClaim(rows[0]);
+    }
     this.demo.claims.unshift(record);
     return record;
   }
@@ -643,6 +1040,16 @@ class DataStore {
     if (this.mode === 'firebase') {
       await firestoreDb.collection('claims').doc(claimId).set({ ...updates, updatedAt }, { merge: true });
       return this.getClaimById(claimId);
+    }
+    if (this.mode === 'postgres') {
+      const existing = await this.getClaimById(claimId);
+      if (!existing) return null;
+      const merged = { ...existing, ...updates, updatedAt };
+      const { rows } = await getPgPool().query(
+        `UPDATE claims SET status=$2, reviewer_note=$3, reviewed_by=$4, updated_at=$5 WHERE id=$1 RETURNING *`,
+        [claimId, merged.status, merged.reviewerNote || '', merged.reviewedBy || null, updatedAt]
+      );
+      return mapPgClaim(rows[0]);
     }
     const idx = this.demo.claims.findIndex((c) => c.id === claimId);
     if (idx < 0) return null;
@@ -656,6 +1063,10 @@ class DataStore {
       const snap = await firestoreDb.collection('recoveries').orderBy('updatedAt', 'desc').get();
       return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
     }
+    if (this.mode === 'postgres') {
+      const { rows } = await getPgPool().query('SELECT * FROM recoveries ORDER BY updated_at DESC');
+      return rows.map(mapPgRecovery);
+    }
     return [...this.demo.recoveries].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
@@ -664,6 +1075,10 @@ class DataStore {
       const q = await firestoreDb.collection('recoveries').where('reportId', '==', reportId).limit(1).get();
       if (q.empty) return null;
       return { id: q.docs[0].id, ...q.docs[0].data() };
+    }
+    if (this.mode === 'postgres') {
+      const { rows } = await getPgPool().query('SELECT * FROM recoveries WHERE report_id = $1 LIMIT 1', [reportId]);
+      return mapPgRecovery(rows[0]);
     }
     return this.demo.recoveries.find((r) => r.reportId === reportId) || null;
   }
@@ -693,6 +1108,19 @@ class DataStore {
       };
       if (this.mode === 'firebase') {
         await firestoreDb.collection('recoveries').doc(existing.id).set(updated, { merge: true });
+      } else if (this.mode === 'postgres') {
+        await getPgPool().query(
+          `UPDATE recoveries SET claim_id=$2, participant_ids=$3::jsonb, current_state=$4, handoff_location=$5, history=$6::jsonb, updated_at=$7 WHERE id=$1`,
+          [
+            existing.id,
+            updated.claimId,
+            JSON.stringify(updated.participantIds),
+            updated.currentState,
+            updated.handoffLocation,
+            JSON.stringify(updated.history),
+            updated.updatedAt
+          ]
+        );
       } else {
         const idx = this.demo.recoveries.findIndex((r) => r.id === existing.id);
         this.demo.recoveries[idx] = updated;
@@ -716,6 +1144,23 @@ class DataStore {
 
     if (this.mode === 'firebase') {
       await firestoreDb.collection('recoveries').doc(id).set(created);
+    } else if (this.mode === 'postgres') {
+      await getPgPool().query(
+        `INSERT INTO recoveries (id, report_id, claim_id, participant_ids, current_state, handoff_location, history, is_demo, created_at, updated_at)
+         VALUES ($1,$2,$3,$4::jsonb,$5,$6,$7::jsonb,$8,$9,$10)`,
+        [
+          created.id,
+          created.reportId,
+          created.claimId,
+          JSON.stringify(created.participantIds),
+          created.currentState,
+          created.handoffLocation,
+          JSON.stringify(created.history),
+          false,
+          created.createdAt,
+          created.updatedAt
+        ]
+      );
     } else {
       this.demo.recoveries.unshift(created);
     }
@@ -732,6 +1177,13 @@ class DataStore {
         .limit(50)
         .get();
       return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    }
+    if (this.mode === 'postgres') {
+      const { rows } = await getPgPool().query(
+        'SELECT * FROM notifications WHERE user_id = $1 ORDER BY created_at DESC LIMIT 50',
+        [uid]
+      );
+      return rows.map(mapPgNotification);
     }
     return this.demo.notifications
       .filter((n) => n.userId === uid)
@@ -751,6 +1203,25 @@ class DataStore {
       await firestoreDb.collection('notifications').doc(id).set(record);
       return record;
     }
+    if (this.mode === 'postgres') {
+      const { rows } = await getPgPool().query(
+        `INSERT INTO notifications (id, user_id, type, title, message, related_report_id, read, is_demo, created_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+         RETURNING *`,
+        [
+          record.id,
+          record.userId,
+          record.type,
+          record.title,
+          record.message,
+          record.relatedReportId || null,
+          false,
+          false,
+          record.createdAt
+        ]
+      );
+      return mapPgNotification(rows[0]);
+    }
     this.demo.notifications.unshift(record);
     return record;
   }
@@ -762,6 +1233,13 @@ class DataStore {
       if (!snap.exists || snap.data().userId !== uid) return null;
       await ref.update({ read: true });
       return { id, ...snap.data(), read: true };
+    }
+    if (this.mode === 'postgres') {
+      const { rows } = await getPgPool().query(
+        'UPDATE notifications SET read = TRUE WHERE id = $1 AND user_id = $2 RETURNING *',
+        [id, uid]
+      );
+      return mapPgNotification(rows[0]);
     }
     const n = this.demo.notifications.find((item) => item.id === id && item.userId === uid);
     if (!n) return null;
@@ -780,6 +1258,13 @@ class DataStore {
       snap.docs.forEach((d) => batch.update(d.ref, { read: true }));
       await batch.commit();
       return snap.size;
+    }
+    if (this.mode === 'postgres') {
+      const res = await getPgPool().query(
+        'UPDATE notifications SET read = TRUE WHERE user_id = $1 AND read = FALSE',
+        [uid]
+      );
+      return res.rowCount || 0;
     }
     let count = 0;
     this.demo.notifications.forEach((n) => {
@@ -808,6 +1293,14 @@ class DataStore {
       await firestoreDb.collection('auditEvents').doc(id).set(record);
       return record;
     }
+    if (this.mode === 'postgres') {
+      await getPgPool().query(
+        `INSERT INTO audit_events (id, actor_id, actor_name, action, target_type, target_id, summary, timestamp)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+        [record.id, record.actorId, record.actorName, record.action, record.targetType, record.targetId, record.summary, record.timestamp]
+      );
+      return record;
+    }
     this.demo.auditEvents.unshift(record);
     return record;
   }
@@ -820,6 +1313,22 @@ class DataStore {
         .limit(limit)
         .get();
       return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    }
+    if (this.mode === 'postgres') {
+      const { rows } = await getPgPool().query(
+        'SELECT * FROM audit_events ORDER BY timestamp DESC LIMIT $1',
+        [limit]
+      );
+      return rows.map((r) => ({
+        id: r.id,
+        actorId: r.actor_id,
+        actorName: r.actor_name,
+        action: r.action,
+        targetType: r.target_type,
+        targetId: r.target_id,
+        summary: r.summary,
+        timestamp: toIso(r.timestamp)
+      }));
     }
     return this.demo.auditEvents.slice(0, limit);
   }

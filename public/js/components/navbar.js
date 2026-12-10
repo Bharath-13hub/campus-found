@@ -6,11 +6,17 @@ import { openModal, showToast } from './toast.js';
 export function renderDemoBanner() {
   const banner = document.getElementById('demo-banner');
   if (!banner) return;
-  if (state.config?.demoMode) {
+  if (state.config?.postgresConnected) {
+    banner.classList.remove('hidden');
+    banner.innerHTML = `
+      <strong>Supabase PostgreSQL Connected</strong> — Persistent database active${state.config.demoMode ? ' (quick demo personas enabled)' : ''}.
+      ${state.config.geminiConfigured ? 'Gemini AI is enabled.' : ''}
+    `;
+  } else if (state.config?.demoMode) {
     banner.classList.remove('hidden');
     banner.innerHTML = `
       <strong>Demo Mode Active</strong> — Running with isolated sample campus data.
-      ${state.config.geminiConfigured ? 'Gemini AI is active.' : 'Set <code>GEMINI_API_KEY</code> and Firebase credentials in <code>.env</code> for production services.'}
+      ${state.config.geminiConfigured ? 'Gemini AI is active.' : 'Set <code>GEMINI_API_KEY</code> and Firebase/Supabase credentials in <code>.env</code> for production services.'}
     `;
   } else {
     banner.classList.add('hidden');

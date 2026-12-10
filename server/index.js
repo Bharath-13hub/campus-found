@@ -6,6 +6,7 @@ import rateLimit from 'express-rate-limit';
 
 import { env, isGeminiConfigured } from './config/env.js';
 import { isFirebaseAdminReady } from './config/firebaseAdmin.js';
+import { getPostgresError, isPostgresReady } from './config/postgresDb.js';
 import { authenticateOptional } from './middleware/auth.js';
 import { dataStore } from './services/dataStore.js';
 
@@ -69,6 +70,8 @@ app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
     mode: dataStore.mode,
+    postgresReady: isPostgresReady(),
+    postgresError: getPostgresError(),
     firebaseAdminReady: isFirebaseAdminReady,
     geminiConfigured: isGeminiConfigured,
     timestamp: new Date().toISOString()
@@ -111,9 +114,16 @@ app.use((err, _req, res, _next) => {
   });
 });
 
-app.listen(env.port, () => {
-  console.log(`\nCampusFound server running at http://localhost:${env.port}`);
-  console.log(`  Data Mode     : ${dataStore.mode.toUpperCase()}`);
-  console.log(`  Firebase Admin: ${isFirebaseAdminReady ? 'Connected' : 'Not configured (using demo mode if enabled)'}`);
-  console.log(`  Gemini AI     : ${isGeminiConfigured ? `Enabled (${env.geminiModel})` : 'Not configured (using safe fallback)'}\n`);
-});
+async function startServer() {
+  await dataStore.initialize();
+
+  app.listen(env.port, () => {
+    console.log(`\nCampusFound server running at http://localhost:${env.port}`);
+    console.log(`  Data Mode     : ${dataStore.mode.toUpperCase()}`);
+    console.log(`  Supabase PG   : ${isPostgresReady() ? 'Connected' : env.databaseUrl ? `Failed (${getPostgresError()})` : 'Not configured'}`);
+    console.log(`  Firebase Admin: ${isFirebaseAdminReady ? 'Connected' : 'Not configured'}`);
+    console.log(`  Gemini AI     : ${isGeminiConfigured ? `Enabled (${env.geminiModel})` : 'Not configured (using safe fallback)'}\n`);
+  });
+}
+
+startServer();

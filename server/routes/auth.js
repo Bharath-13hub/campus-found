@@ -2,16 +2,22 @@ import express from 'express';
 import crypto from 'crypto';
 import { env } from '../config/env.js';
 import { isFirebaseAdminReady } from '../config/firebaseAdmin.js';
-import { requireAuth, signDemoToken } from '../middleware/auth.js';
+import { hashPassword, requireAuth, signSessionToken, verifyPassword } from '../middleware/auth.js';
 import { cleanString } from '../middleware/validate.js';
 import { dataStore } from '../services/dataStore.js';
 
 const router = express.Router();
 
+function sanitizeUser(user) {
+  if (!user) return null;
+  const { passwordHash: _ignored, ...safe } = user;
+  return safe;
+}
+
 router.get('/me', requireAuth, async (req, res) => {
   const profile = await dataStore.getUserById(req.user.uid);
   res.json({
-    user: profile || req.user
+    user: sanitizeUser(profile || req.user)
   });
 });
 
@@ -30,17 +36,16 @@ router.patch('/me', requireAuth, async (req, res) => {
   };
 
   const saved = await dataStore.upsertUser(updates);
-  res.json({ user: saved });
+  res.json({ user: sanitizeUser(saved) });
 });
 
 /**
  * Registers or syncs a student account.
- * In Firebase production mode: requires verified Bearer token from Firebase Auth client signup.
- * In Demo mode: creates an isolated demo student account and issues a signed demo token.
  */
 router.post('/register', async (req, res) => {
   const displayName = cleanString(req.body.displayName, 80);
   const email = cleanString(req.body.email, 120).toLowerCase();
+  const password = typeof req.body.password === 'string' ? req.body.password : '';
   const department = cleanString(req.body.department || '', 80);
   const studentYear = cleanString(req.body.studentYear || '', 40);
 
@@ -59,11 +64,11 @@ router.post('/register', async (req, res) => {
       notifyEmail: false,
       isDemo: false
     });
-    return res.status(201).json({ user });
+    return res.status(201).json({ user: sanitizeUser(user) });
   }
 
-  if (!env.demoModeFlag) {
-    return res.status(503).json({ error: 'Firebase Authentication is not configured and demo mode is disabled.' });
+  if (dataStore.mode !== 'postgres' && !env.demoModeFlag) {
+    return res.status(503).json({ error: 'Authentication database is not configured and demo mode is disabled.' });
   }
 
   if (!displayName || displayName.length < 2) {
@@ -72,38 +77,44 @@ router.post('/register', async (req, res) => {
   if (!email || !email.includes('@')) {
     return res.status(400).json({ error: 'Please provide a valid campus email address.' });
   }
+  if (dataStore.mode === 'postgres' && password.length < 6) {
+    return res.status(400).json({ error: 'Password must be at least 6 characters.' });
+  }
 
   const existing = await dataStore.getUserByEmail(email);
   if (existing) {
-    return res.status(409).json({ error: 'An account with this email already exists in demo mode.' });
+    return res.status(409).json({ error: 'An account with this email already exists.' });
   }
 
-  const uid = `demo_student_${crypto.randomBytes(4).toString('hex')}`;
+  const uid = `student_${crypto.randomBytes(6).toString('hex')}`;
   const user = await dataStore.upsertUser({
     uid,
     email,
+    passwordHash: password ? hashPassword(password) : '',
     displayName,
     department,
     studentYear,
     role: 'student',
     notifyInApp: true,
     notifyEmail: false,
-    isDemo: true
+    isDemo: dataStore.mode === 'demo'
   });
 
-  const token = signDemoToken({
+  const token = signSessionToken({
     uid: user.uid,
     role: user.role,
-    exp: Date.now() + 24 * 3600 * 1000
+    exp: Date.now() + 7 * 24 * 3600 * 1000
   });
 
-  return res.status(201).json({ user, token, demoMode: true });
+  return res.status(201).json({
+    user: sanitizeUser(user),
+    token,
+    demoMode: dataStore.mode === 'demo'
+  });
 });
 
 /**
  * Signs in a user.
- * In Firebase mode: verifies client Firebase ID token and ensures user profile exists.
- * In Demo mode: signs into a demo student or demo admin account.
  */
 router.post('/login', async (req, res) => {
   if (isFirebaseAdminReady) {
@@ -122,36 +133,51 @@ router.post('/login', async (req, res) => {
         isDemo: false
       });
     }
-    return res.json({ user });
+    return res.json({ user: sanitizeUser(user) });
   }
 
-  if (!env.demoModeFlag) {
-    return res.status(503).json({ error: 'Firebase Authentication is not configured.' });
+  if (dataStore.mode !== 'postgres' && !env.demoModeFlag) {
+    return res.status(503).json({ error: 'Authentication backend is not configured.' });
   }
 
   const email = cleanString(req.body.email, 120).toLowerCase();
+  const password = typeof req.body.password === 'string' ? req.body.password : '';
   const demoAccountId = cleanString(req.body.demoAccountId || '', 60);
 
   let user = null;
-  if (demoAccountId) {
+  if (demoAccountId && env.demoModeFlag) {
     user = await dataStore.getUserById(demoAccountId);
+    if (user && !user.isDemo) {
+      user = null;
+    }
   } else if (email) {
     user = await dataStore.getUserByEmail(email);
+    if (user && user.passwordHash) {
+      if (!password || !verifyPassword(password, user.passwordHash)) {
+        return res.status(401).json({ error: 'Invalid email or password.' });
+      }
+    } else if (user && !env.demoModeFlag) {
+      return res.status(401).json({ error: 'Invalid email or password.' });
+    }
   }
 
   if (!user) {
     return res.status(401).json({
-      error: 'Demo account not found. Choose one of the demo accounts or register a new student account.'
+      error: 'Account not found or invalid credentials. Register a new account or choose a demo persona.'
     });
   }
 
-  const token = signDemoToken({
+  const token = signSessionToken({
     uid: user.uid,
     role: user.role,
-    exp: Date.now() + 24 * 3600 * 1000
+    exp: Date.now() + 7 * 24 * 3600 * 1000
   });
 
-  return res.json({ user, token, demoMode: true });
+  return res.json({
+    user: sanitizeUser(user),
+    token,
+    demoMode: dataStore.mode === 'demo'
+  });
 });
 
 export default router;
