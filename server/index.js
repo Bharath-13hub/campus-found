@@ -21,6 +21,20 @@ import adminRoutes from './routes/admin.js';
 
 const app = express();
 
+// Trust reverse proxy headers (required on Vercel / production proxies for rate limiting)
+app.set('trust proxy', 1);
+
+let initPromise = null;
+function ensureInitialized() {
+  if (!initPromise) {
+    initPromise = dataStore.initialize().catch((err) => {
+      initPromise = null;
+      throw err;
+    });
+  }
+  return initPromise;
+}
+
 // Security headers (allowing Firebase CDN & data-URI previews)
 app.use(
   helmet({
@@ -46,7 +60,10 @@ app.use(
 
 app.use(
   cors({
-    origin: env.nodeEnv === 'production' ? env.appOrigin : true,
+    origin:
+      env.nodeEnv === 'production' && env.appOrigin !== 'http://localhost:3000'
+        ? [env.appOrigin, /\.vercel\.app$/i]
+        : true,
     credentials: true
   })
 );
@@ -61,6 +78,16 @@ const apiLimiter = rateLimit({
   legacyHeaders: false
 });
 app.use('/api', apiLimiter);
+
+// Ensure database/dataStore is initialized on serverless cold starts before API handlers run
+app.use('/api', async (_req, _res, next) => {
+  try {
+    await ensureInitialized();
+    next();
+  } catch (err) {
+    next(err);
+  }
+});
 
 // Attach req.user if valid token present
 app.use(authenticateOptional);
@@ -115,7 +142,7 @@ app.use((err, _req, res, _next) => {
 });
 
 async function startServer() {
-  await dataStore.initialize();
+  await ensureInitialized();
 
   app.listen(env.port, () => {
     console.log(`\nCampusFound server running at http://localhost:${env.port}`);
@@ -126,4 +153,9 @@ async function startServer() {
   });
 }
 
-startServer();
+if (!process.env.VERCEL) {
+  startServer();
+}
+
+export { app, ensureInitialized };
+export default app;
